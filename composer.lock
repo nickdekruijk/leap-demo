@@ -10511,16 +10511,16 @@
         },
         {
             "name": "nickdekruijk/leap-template",
-            "version": "2.8.0",
+            "version": "2.8.1",
             "source": {
                 "type": "git",
                 "url": "https://github.com/nickdekruijk/leap-template.git",
-                "reference": "47e784ef2286b6c5f20c30e2a47569a18f462cf6"
+                "reference": "78baa471c217ab3d0dbd1cef641661470ddc2ddf"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/nickdekruijk/leap-template/zipball/47e784ef2286b6c5f20c30e2a47569a18f462cf6",
-                "reference": "47e784ef2286b6c5f20c30e2a47569a18f462cf6",
+                "url": "https://api.github.com/repos/nickdekruijk/leap-template/zipball/78baa471c217ab3d0dbd1cef641661470ddc2ddf",
+                "reference": "78baa471c217ab3d0dbd1cef641661470ddc2ddf",
                 "shasum": ""
             },
             "require": {
@@ -10573,10 +10573,10 @@
             ],
             "support": {
                 "issues": "https://github.com/nickdekruijk/leap-template/issues",
-                "source": "https://github.com/nickdekruijk/leap-template/tree/2.8.0"
+                "source": "https://github.com/nickdekruijk/leap-template/tree/2.8.1"
             },
-            "time": "2026-12-03T12:38:24+00:00",
-            "published-time": "2026-12-03T12:41:22+00:00"
+            "time": "2026-12-09T12:04:40+00:00",
+            "published-time": "2026-12-09T12:04:46+00:00"
         },
         {
             "name": "nunomaduro/collision",
