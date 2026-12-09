@@ -20,6 +20,15 @@ document.addEventListener('alpine:init', function () {
             init() {
                 mobile.addEventListener('change', (e) => (this.isMobile = e.matches));
 
+                // Not an x-on:scroll.window in the layout: that names `window`, and
+                // Alpine's CSP build refuses anything on globalThis. Here it is plain
+                // JavaScript. Called once as well — a reload halfway down a page starts
+                // scrolled, and no scroll event is coming to say so.
+                const track = () => (this.scrolling = window.scrollY > 0);
+
+                track();
+                window.addEventListener('scroll', track, { passive: true });
+
                 this.$watch('searchOpen', (value) => {
                     if (value) {
                         this.$nextTick(() => document.getElementById('search-input')?.focus());
@@ -52,20 +61,38 @@ document.addEventListener('alpine:init', function () {
     // instant, and x-transition fades the cards that come and go. The chosen tag lives
     // in the URL (?tag=slug) via pushState, so a filtered view is shareable and the
     // back button steps back through the filters; popstate keeps the chips in sync.
+    // Each change goes out as a "page:view" event, since no page loads for it: the
+    // layout's Matomo snippet counts it (GA4 sees history changes by itself).
     Alpine.data('tagFilter', function () {
         const tagFromUrl = () => new URLSearchParams(location.search).get('tag') || '';
 
+        const pageView = (referrer) => document.dispatchEvent(new CustomEvent('page:view', {
+            detail: { url: location.href, title: document.title, referrer: referrer },
+        }));
+
         return {
             selected: tagFromUrl(),
+            address: location.href,
 
             init() {
-                window.addEventListener('popstate', () => (this.selected = tagFromUrl()));
+                window.addEventListener('popstate', () => {
+                    // Going back past an anchor link pops the history too, but shows
+                    // the same filtered view: only a change of tag is a new view
+                    if (tagFromUrl() === this.selected) {
+                        return;
+                    }
+                    this.selected = tagFromUrl();
+                    pageView(this.address);
+                    this.address = location.href;
+                });
             },
 
             pick(tag) {
                 // Clicking the active tag again clears the filter.
                 this.selected = this.selected === tag ? '' : tag;
                 history.pushState({}, '', this.selected ? '?tag=' + this.selected : location.pathname);
+                pageView(this.address);
+                this.address = location.href;
             },
 
             visible(el) {
@@ -144,8 +171,9 @@ document.querySelectorAll('.video-poster').forEach(function (poster) {
 
     poster.addEventListener('click', function () {
         // Loading the player sends the visitor's data to Google or Vimeo, so it waits for
-        // permission. With consent switched off, has() answers with the configured
-        // default and this is simply never in the way.
+        // permission. With consent switched off the view renders no notice at all, and
+        // this click on the play button is the permission: the line under the video
+        // has already said where it comes from.
         if (!notice || window.consent.has('embeds')) {
             play();
 
@@ -287,12 +315,30 @@ if (!CSS.supports('interpolate-size', 'allow-keywords')) {
 if (!reduceMotion) {
     let pending = false;
 
+    // The crop the image started with, read once and remembered before the first frame
+    // overwrites it.
+    //
+    // Without this the parallax wrote "center 50%" on every scroll and silently threw away
+    // the focus point set on the file. An editor could move it all they liked: the first
+    // scroll, or the first frame on a page that loads part-way down, put it back in the
+    // middle. Nothing reported it, and the inline object-position was there in the HTML the
+    // whole time, which is what made it hard to see.
+    const anchorOf = function (media) {
+        if (!media.dataset.parallaxAnchor) {
+            const own = getComputedStyle(media).objectPosition.split(' ');
+            media.dataset.parallaxAnchor = (own[0] || '50%') + ' ' + (own[1] || '50%');
+        }
+
+        return media.dataset.parallaxAnchor.split(' ');
+    };
+
     const update = function () {
         pending = false;
         document.querySelectorAll('.slider .slide img, .slider .slide video').forEach(function (media) {
             const rect = media.getBoundingClientRect();
             const offset = rect.top + rect.height / 2 - window.innerHeight / 2;
-            media.style.objectPosition = 'center calc(50% + ' + offset * -0.05 + 'px)';
+            const anchor = anchorOf(media);
+            media.style.objectPosition = anchor[0] + ' calc(' + anchor[1] + ' + ' + offset * -0.05 + 'px)';
         });
     };
 

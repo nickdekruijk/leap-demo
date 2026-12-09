@@ -6,10 +6,12 @@ use App\Http\Controllers\PageController;
 use App\Models\Page;
 use Database\Seeders\PageSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Tests\Concerns\ReadsTheSiteLanguage;
 use Tests\TestCase;
 
 class PageRoutingTest extends TestCase
 {
+    use ReadsTheSiteLanguage;
     use RefreshDatabase;
 
     protected function setUp(): void
@@ -41,6 +43,20 @@ class PageRoutingTest extends TestCase
     public function test_an_unknown_slug_returns_404(): void
     {
         $this->get('/this-page-does-not-exist')->assertNotFound();
+    }
+
+    /**
+     * The homepage's slug is "/", and "//#heading" is a link to another host.
+     */
+    public function test_a_heading_of_the_homepage_in_the_navigation_links_to_the_root(): void
+    {
+        config(['leap.locales' => null]);
+
+        $home = Page::active()->get()->first(fn (Page $page): bool => $page->slug === '/');
+        $home->sections = [['_name' => 'default', '_sort' => 0, 'active' => true, 'menuitem' => 1, 'head' => 'Onze werkwijze']];
+        $home->save();
+
+        $this->assertSame(['/#onze-werkwijze'], array_column(PageController::getMenu($home->id), 'url'));
     }
 
     public function test_the_sitemap_has_a_single_plain_entry_per_page_when_monolingual(): void

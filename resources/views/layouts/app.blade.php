@@ -3,57 +3,20 @@
 
     <head>
         <meta charset="utf-8">
-        <meta name="viewport" content="width=device-width, initial-scale=1">
         <meta http-equiv="X-UA-Compatible" content="IE=edge">
         <meta name="csrf-token" content="{{ csrf_token() }}">
-        <title>{{ ($page ?? null)?->documentTitle() ?? config('app.name') }}</title>
-        {{-- The item's own description, else its intro; see HasDocumentMeta. Spelled as
-             a @php block, not @php(...): Blade pairs an inline @php with the next
-             @endphp in the file, which here is the og:image block's, swallowing
-             everything between the two. --}}
-        @php
-            $metaDescription = ($page ?? null)?->metaDescription();
-        @endphp
-        @if ($metaDescription)
-            <meta name="description" content="{{ $metaDescription }}">
-        @endif
-        <link rel="canonical" href="{{ url()->current() }}">
-        @foreach (App\Http\Controllers\PageController::localeUrls($page ?? null) as $hrefLocale => $alt)
-            <link rel="alternate" hreflang="{{ $hrefLocale }}" href="{{ url($alt['url']) }}">
-        @endforeach
-        @php
-            // og:image priority: the page's own image/section image, then the og_image site setting
-            $ogImage = ($page ?? null)?->ogImageUrl();
-            if (! $ogImage && function_exists('setting') && setting('og_image')) {
-                $ogImage = str_starts_with(setting('og_image'), 'http') ? setting('og_image') : url(setting('og_image'));
-            }
-        @endphp
-        <meta property="og:type" content="website">
-        <meta property="og:site_name" content="{{ config('app.name') }}">
-        <meta property="og:locale" content="{{ str_replace('_', '-', app()->getLocale()) }}">
-        <meta property="og:title" content="{{ ($page ?? null)?->documentTitle() ?? config('app.name') }}">
-        <meta property="og:url" content="{{ url()->current() }}">
-        @if ($metaDescription)
-            <meta property="og:description" content="{{ $metaDescription }}">
-        @endif
-        @if ($ogImage)
-            <meta property="og:image" content="{{ $ogImage }}">
-        @endif
-        <meta name="twitter:card" content="{{ $ogImage ? 'summary_large_image' : 'summary' }}">
-        <meta name="twitter:title" content="{{ ($page ?? null)?->documentTitle() ?? config('app.name') }}">
-        @if ($metaDescription)
-            <meta name="twitter:description" content="{{ $metaDescription }}">
-        @endif
-        @if ($ogImage)
-            <meta name="twitter:image" content="{{ $ogImage }}">
-        @endif
+        {{-- Title, description, canonical, robots, hreflang, Open Graph, X/Twitter and
+             the JSON-LD. All of it is declared in App\Providers\HeadServiceProvider —
+             site-wide in defaults(), per page in the view composer that fires just
+             before this layout renders. --}}
+        @head
         <style>
             [x-cloak] { display: none !important; }
         </style>
         {{-- Vendor assets by absolute path: a relative one only resolves when the working
              directory is public/, which is true for a web request and false for anything
              run through artisan — so the stylesheet would not compile under test. --}}
-        {!! Minify::stylesheet(['minireset.css', base_path('vendor/nickdekruijk/leap/resources/css/consent.css'), 'template.scss', 'project.scss']) !!}
+        @minifyStylesheet(['minireset.css', base_path('vendor/nickdekruijk/leap/resources/css/consent.css'), 'template.scss', 'project.scss'])
 
         {{--
             Matomo, when leap.consent.matomo is configured. requireCookieConsent means it
@@ -63,20 +26,30 @@
 
             Anything that cannot run cookieless — GA4, Meta, Hotjar — belongs in the
             "scripts_<category>" setting below, not here.
+
+            Both the script and the tracking requests go to "js/", not matomo.js and
+            matomo.php: js/index.php serves either, it ships with Matomo, and adblockers
+            filter paths with "matomo" in them far more often.
         --}}
         @if (config('leap.consent.matomo.url') && config('leap.consent.matomo.site_id'))
             <script>
                 var _paq = window._paq = window._paq || [];
                 _paq.push(['requireCookieConsent']);
                 _paq.push(['enableHeartBeatTimer']);
-                _paq.push(['trackPageView']);
+                @if ($siteSearch ?? null)
+                    {{-- The first page of search results: a site search rather than a page
+                         view, the way Matomo counts one --}}
+                    _paq.push(['trackSiteSearch', @json($siteSearch['term']), false, @json($siteSearch['count'])]);
+                @else
+                    _paq.push(['trackPageView']);
+                @endif
                 _paq.push(['enableLinkTracking']);
                 (function () {
                     var u = @json(rtrim(config('leap.consent.matomo.url'), '/') . '/');
-                    _paq.push(['setTrackerUrl', u + 'matomo.php']);
+                    _paq.push(['setTrackerUrl', u + 'js/']);
                     _paq.push(['setSiteId', @json((string) config('leap.consent.matomo.site_id'))]);
                     var d = document, g = d.createElement('script'), s = d.getElementsByTagName('script')[0];
-                    g.async = true; g.src = u + 'matomo.js'; s.parentNode.insertBefore(g, s);
+                    g.async = true; g.src = u + 'js/'; s.parentNode.insertBefore(g, s);
                 })();
 
                 // Consent only turns Matomo's cookies on or off — it keeps measuring
@@ -85,6 +58,43 @@
                 document.addEventListener('consent:change', function (e) {
                     _paq.push([e.detail.analytics ? 'rememberCookieConsentGiven' : 'forgetCookieConsentGiven']);
                 });
+
+                // A page that changes its address without loading (the tag filter in
+                // scripts.js, a panel or modal with pushState) sends a "page:view"
+                // event, which counts as the page view it is to the visitor. GA4 sees
+                // these history changes by itself, so this is for Matomo only.
+                document.addEventListener('page:view', function (e) {
+                    _paq.push(['setReferrerUrl', e.detail.referrer]);
+                    _paq.push(['setCustomUrl', e.detail.url]);
+                    _paq.push(['setDocumentTitle', e.detail.title]);
+                    _paq.push(['trackPageView']);
+                    _paq.push(['enableLinkTracking']);
+                });
+
+                // The live search (app/Livewire/Search.php) reports each term as it is
+                // typed. Only the one someone stops at counts, not every prefix on the
+                // way to it: a term is sent once the field has been still for a moment,
+                // or when the visitor leaves the page for one of the results.
+                (function () {
+                    var pending = null, last = null, timer = null;
+
+                    function flush() {
+                        clearTimeout(timer);
+                        if (pending && pending.term.length >= 2 && pending.term !== last) {
+                            _paq.push(['trackSiteSearch', pending.term, false, pending.results]);
+                            last = pending.term;
+                        }
+                        pending = null;
+                    }
+
+                    window.addEventListener('site-search', function (e) {
+                        clearTimeout(timer);
+                        pending = e.detail;
+                        timer = setTimeout(flush, 1500);
+                    });
+
+                    window.addEventListener('pagehide', flush);
+                })();
 
                 document.addEventListener('DOMContentLoaded', function () {
                     if (window.consent && window.consent.has('analytics')) {
@@ -100,7 +110,7 @@
         @endif
     </head>
 
-    <body x-data="navigation()" x-on:scroll.window="scrolling = window.pageYOffset > 0" :class="{ 'nav-expanded': navExpanded, 'search-open': searchOpen }">
+    <body x-data="navigation()" :class="{ 'nav-expanded': navExpanded, 'search-open': searchOpen }">
         <a href="#main" role="button" class="skip-link">@lang('Skip to content')</a>
 
         <nav class="nav" role="navigation" aria-label="@lang('Main menu')" :class="{ 'scrolling': scrolling }">
@@ -130,7 +140,7 @@
                                     @endif
                                 </li>
                             @endforeach
-                            @php $localeUrls = App\Http\Controllers\PageController::localeUrls($page ?? null); @endphp
+                            @php $localeUrls ??= App\Http\Controllers\PageController::localeUrls($page ?? null); @endphp
                             @if (count($localeUrls) > 1)
                                 <li class="nav-locale-switch">
                                     @foreach ($localeUrls as $code => $l)
@@ -233,12 +243,12 @@
 
         @include('leap::consent-banner')
 
-        {!! Minify::javascript([
+        @minifyJavascript([
             base_path('vendor/nickdekruijk/leap/resources/js/consent.js'),
             base_path('vendor/nickdekruijk/vanilla-slider/slider.js'),
             base_path('vendor/nickdekruijk/horizontal-scroller/horizontal-scroller.js'),
             'scripts.js',
-        ]) !!}
+        ])
         @livewireScripts
     </body>
 

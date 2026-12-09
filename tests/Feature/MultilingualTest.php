@@ -7,10 +7,13 @@ use App\Models\Page;
 use App\Models\Tag;
 use Database\Seeders\PageSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use NickDeKruijk\Leap\Leap;
+use Tests\Concerns\ReadsTheSiteLanguage;
 use Tests\TestCase;
 
 class MultilingualTest extends TestCase
 {
+    use ReadsTheSiteLanguage;
     use RefreshDatabase;
 
     protected function setUp(): void
@@ -62,12 +65,84 @@ class MultilingualTest extends TestCase
         $this->get('/')->assertOk();
     }
 
+    /**
+     * The other side of ReadsTheSiteLanguage: a first-time visitor whose browser asks for
+     * a language this site has, and which is not the one the bare root serves, is offered
+     * it. A 302 and never a 301 — a language preference is not a move, and the same URL
+     * answers differently for the next visitor, which is what the Vary header says.
+     */
+    public function test_the_root_offers_a_visitor_the_language_their_browser_asks_for(): void
+    {
+        $this->get('/', ['Accept-Language' => $this->secondaryLocale()])
+            ->assertRedirect('/'.$this->secondaryLocale())
+            ->assertHeader('Vary', 'Accept-Language');
+    }
+
+    /**
+     * And offers it once. Reading any page stores the language it was read in, so a
+     * visitor who picked one by hand keeps it, header or no header.
+     */
+    public function test_that_offer_is_not_repeated_once_a_language_has_been_read(): void
+    {
+        $this->withSession(['leap_locale' => Leap::localeDefault()])
+            ->get('/', ['Accept-Language' => $this->secondaryLocale()])
+            ->assertOk();
+    }
+
     public function test_a_secondary_locale_is_served_under_its_prefix(): void
+    {
+        $this->get('/'.$this->secondaryLocale())->assertOk();
+    }
+
+    /**
+     * Unless it is not published yet.
+     *
+     * leap.locales is what an editor can write and leap.locales_published is what a visitor
+     * can read, so that a translation can be entered over weeks without the half of it that
+     * is done appearing on the site. Withdrawing a language has to take away the address as
+     * well as the link, or the work in progress stays one hand-typed URL away.
+     */
+    public function test_an_unpublished_locale_has_no_address(): void
+    {
+        $this->publishTheDefaultLocaleOnly();
+
+        $this->get('/'.$this->secondaryLocale())->assertNotFound();
+    }
+
+    /**
+     * And is not announced anywhere either. The sitemap and the hreflang alternates are the
+     * two places that hand a crawler a URL it was not linked to, so a language left in
+     * either is a language being indexed while it is being written.
+     */
+    public function test_an_unpublished_locale_is_absent_from_the_sitemap_and_the_alternates(): void
+    {
+        $secondary = $this->secondaryLocale();
+
+        $this->publishTheDefaultLocaleOnly();
+
+        $this->get('/sitemap.xml')->assertDontSee('hreflang="'.$secondary.'"', false);
+        $this->get('/')->assertDontSee('hreflang="'.$secondary.'"', false);
+    }
+
+    /**
+     * Read before publishing, because localeDefault() answers with the first *published*
+     * locale, and after this call that is the only one left.
+     */
+    private function publishTheDefaultLocaleOnly(): void
+    {
+        config(['leap.locales_published' => [Leap::localeDefault()]]);
+    }
+
+    /**
+     * The second configured locale: the one the site has that the bare root does not
+     * serve.
+     */
+    private function secondaryLocale(): string
     {
         $secondary = array_keys(config('leap.locales'))[1] ?? null;
         $this->assertNotNull($secondary, 'Expected at least two configured locales');
 
-        $this->get('/'.$secondary)->assertOk();
+        return $secondary;
     }
 
     public function test_the_homepage_lists_hreflang_alternates(): void
@@ -157,14 +232,25 @@ class MultilingualTest extends TestCase
     }
 
     /**
+     * The homepage in another locale: its slug is "/" there too, behind the locale prefix.
+     */
+    public function test_a_heading_of_the_homepage_links_to_the_root_of_its_locale(): void
+    {
+        $this->promoteHeadingToMenuItem(1);
+        app()->setLocale('en');
+
+        $this->assertSame(['/en/#how-we-work'], array_column(PageController::getMenu(1), 'url'));
+    }
+
+    /**
      * Tick "show heading in navigation" on a section whose heading is translatable — which every
      * heading in ContentSections is.
      */
-    private function promoteHeadingToMenuItem(): void
+    private function promoteHeadingToMenuItem(int $id = 2): void
     {
         config(['leap.locales' => ['nl' => 'Nederlands', 'en' => 'English']]);
 
-        $page = Page::find(2); // 'over-ons'/'about-us', a menu item with a default section
+        $page = Page::find($id); // 2 is 'over-ons'/'about-us', a menu item with a default section
         $sections = $page->sections;
         $sections[0]['menuitem'] = 1;
         $sections[0]['head'] = ['nl' => 'Onze werkwijze', 'en' => 'How we work'];

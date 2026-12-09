@@ -2,15 +2,21 @@
 
 namespace App\Http\Controllers;
 
+use App\Contracts\Content;
 use App\Models\Page;
+use App\Support\SiteSearch;
+use Carbon\CarbonInterface;
 use Illuminate\Contracts\View\View;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\MorphToMany;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Response;
+use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
+use NickDeKruijk\Leap\Classes\Sitemap;
 use NickDeKruijk\Leap\Leap;
 
 class PageController extends Controller
@@ -21,7 +27,7 @@ class PageController extends Controller
      * class harmless. This is the single map the whole engine (routing, overviews,
      * Page sections, search, sitemap) is built on.
      *
-     * @return array<string, class-string<Model>>
+     * @return array<string, class-string<Model&Content>>
      */
     public static function indexModels(): array
     {
@@ -31,7 +37,7 @@ class PageController extends Controller
     /**
      * The model for a content-type key, or null.
      *
-     * @return class-string<Model>|null
+     * @return class-string<Model&Content>|null
      */
     public static function indexModel(?string $type): ?string
     {
@@ -78,7 +84,7 @@ class PageController extends Controller
     /**
      * The items an index section lists, each carrying the URL of its detail page.
      *
-     * @return Collection<int, Model>
+     * @return Collection<int, Model&Content>
      */
     public static function sectionItems(mixed $section): Collection
     {
@@ -96,7 +102,7 @@ class PageController extends Controller
      * and (for events) filtered by period. Each item carries the URL of its detail
      * page — or null when the type has no overview page.
      *
-     * @return Collection<int, Model>
+     * @return Collection<int, Model&Content>
      */
     public static function items(?string $type, int|string|null $tag = null, int|string|null $limit = null, bool $withTags = false, ?string $period = null): Collection
     {
@@ -106,26 +112,25 @@ class PageController extends Controller
             return collect();
         }
 
-        // A card is a picture, a title and an intro. Skip the heavy sections blob so an
-        // overview of hundreds of items does not drag every item's body HTML along.
-        $columns = array_values(array_diff(Schema::getColumnListing((new $model)->getTable()), ['sections', 'meta']));
+        $columns = static::cardColumns((new $model)->getTable());
 
         $base = static::itemsQuery($model, $columns, $tag, $withTags);
 
         // Events: upcoming (default), past, or both. "both" = upcoming ascending, then
-        // past descending, so the newest-finished sits right under the soonest.
+        // past descending, so the newest-finished sits right under the soonest. Through
+        // scopes() because only some types have these scopes, which method_exists() checks.
         if (method_exists($model, 'scopeFuture')) {
             if ($period === 'past') {
-                $items = static::itemsQuery($model, $columns, $tag, $withTags)->past()->reorder()->orderByDesc('ends_at')->limit($limit ?: null)->get();
+                $items = static::itemsQuery($model, $columns, $tag, $withTags)->scopes('past')->reorder()->orderByDesc('ends_at')->limit($limit ?: null)->get();
             } elseif ($period === 'both') {
-                $items = $base->future()->get()->concat(
-                    static::itemsQuery($model, $columns, $tag, $withTags)->past()->reorder()->orderByDesc('ends_at')->get()
+                $items = $base->scopes('future')->get()->concat(
+                    static::itemsQuery($model, $columns, $tag, $withTags)->scopes('past')->reorder()->orderByDesc('ends_at')->get()
                 );
                 if ($limit) {
                     $items = $items->take((int) $limit);
                 }
             } else {
-                $items = $base->future()->limit($limit ?: null)->get();
+                $items = $base->scopes('future')->limit($limit ?: null)->get();
             }
         } else {
             $items = $base->limit($limit ?: null)->get();
@@ -133,8 +138,27 @@ class PageController extends Controller
 
         $prefix = static::overviewUrl($type);
 
-        return $items->each(function (Model $item) use ($prefix): void {
+        // $url is not a column: see App\Contracts\Content.
+        return $items->each(function ($item) use ($prefix): void {
             $item->url = $prefix ? rtrim($prefix, '/').'/'.$item->slug : null;
+        });
+    }
+
+    /**
+     * The columns a card needs: a picture, a title and an intro, so everything the table
+     * has except the heavy blobs — an overview of hundreds of items must not drag every
+     * item's body HTML along.
+     *
+     * Memoized per table for the request: reading the column list is a DESCRIBE against
+     * information_schema, and a home page asks once per section plus once per tag teaser,
+     * while the answer only changes with a migration.
+     *
+     * @return array<int, string>
+     */
+    protected static function cardColumns(string $table): array
+    {
+        return once(function () use ($table): array {
+            return array_values(array_diff(Schema::getColumnListing($table), ['sections', 'meta']));
         });
     }
 
@@ -142,8 +166,9 @@ class PageController extends Controller
      * The base query for a content type's cards: active, light columns, first image,
      * optional tag narrowing and eager-loaded tags for the filter chips.
      *
-     * @param  class-string<Model>  $model
+     * @param  class-string<Model&Content>  $model
      * @param  array<int, string>  $columns
+     * @return Builder<Model&Content>
      */
     protected static function itemsQuery(string $model, array $columns, int|string|null $tag, bool $withTags)
     {
@@ -155,8 +180,9 @@ class PageController extends Controller
             $query->with('tags');
         }
 
+        // scopes() rather than ->tagged(): only a type with HasTags has it.
         if (! empty($tag) && method_exists($model, 'scopeTagged')) {
-            $query->tagged((int) $tag);
+            $query->scopes(['tagged' => [(int) $tag]]);
         }
 
         return $query;
@@ -176,7 +202,7 @@ class PageController extends Controller
             ->filter()
             ->flatten()
             ->unique('id')
-            ->reject(fn (Model $tag): bool => $exclude !== null && (int) $tag->id === (int) $exclude)
+            ->reject(fn (Model $tag): bool => $exclude !== null && (int) $tag->getKey() === (int) $exclude)
             ->sortBy('sort')
             ->values();
     }
@@ -281,15 +307,19 @@ class PageController extends Controller
             // Traverse the pages to find the active page and build the menu
             $traverse = function (array &$pages, array $segments = [], int $parent = 0, int $depth = 0, bool $activeParent = true, string $path = '') use (&$traverse, $prefix) {
                 foreach ($pages[$parent] ?? [] as $page) {
+                    // The homepage has the slug "/", so a plain concatenation would give "//",
+                    // which a browser reads as the start of another host
+                    $url = $prefix.(rtrim($path.'/'.$page['slug'], '/') ?: '/');
+
                     // If the page is a menu item, add it to the menu array
                     if ($page['menuitem']) {
                         $pages['menu'][$parent][$page['id']] = $page;
-                        $pages['menu'][$parent][$page['id']]['url'] = $prefix.(rtrim($path.'/'.$page['slug'], '/') ?: '/');
+                        $pages['menu'][$parent][$page['id']]['url'] = $url;
                     }
                     // Add in-page anchor links for sections flagged as menu items
                     foreach ($page['sections'] ?: [] as $i => $section) {
                         $pages['menu'][$page['id']][$i] = ['title' => $section];
-                        $pages['menu'][$page['id']][$i]['url'] = $prefix.$path.'/'.$page['slug'].'#'.Str::slug($section);
+                        $pages['menu'][$page['id']][$i]['url'] = $url.'#'.Str::slug($section);
                     }
 
                     // The homepage is the page whose slug is "/", not simply the first page (order-independent).
@@ -364,6 +394,7 @@ class PageController extends Controller
      * breadcrumb switched off. The homepage yields a single crumb; dropping that is left
      * to the view, since a one-step trail is a correct answer, just not one worth showing.
      *
+     * @param  Page|(Model&Content)|null  $page
      * @return Collection<int, array{title: string, url: ?string, home: bool}>
      */
     public static function breadcrumbs(Page|Model|null $page = null, ?Page $parent = null): Collection
@@ -398,7 +429,7 @@ class PageController extends Controller
         // The home flag rather than "the first crumb": a site without a homepage starts
         // its trail on an ordinary page, and that one gets a name, not a house icon.
         $crumbs = $chain->map(fn (Page $crumb): array => [
-            'title' => $crumb->title,
+            'title' => (string) $crumb->title,
             'url' => $crumb->getTranslation('slug', $locale, false) === ''
                 ? null
                 : (rtrim($prefix.static::localePath($crumb, $locale), '/') ?: '/'),
@@ -406,12 +437,17 @@ class PageController extends Controller
         ])->values()->all();
 
         if ($page instanceof Model && ! $page instanceof Page) {
-            $crumbs[] = ['title' => $page->title, 'url' => null, 'home' => false];
+            $crumbs[] = ['title' => (string) $page->title, 'url' => null, 'home' => false];
         }
 
-        $crumbs[array_key_last($crumbs)]['url'] = null;
+        // The last crumb carries no URL: it is where the visitor already is.
+        $last = count($crumbs) - 1;
 
-        return collect($crumbs);
+        return collect($crumbs)->map(fn (array $crumb, int $i) => [
+            'title' => $crumb['title'],
+            'url' => $i === $last ? null : $crumb['url'],
+            'home' => $crumb['home'],
+        ]);
     }
 
     /**
@@ -429,12 +465,20 @@ class PageController extends Controller
             return $redirect;
         }
 
-        // When multilingual, strip and apply a leading locale prefix (gated on leap.locales)
+        // When multilingual, strip and apply a leading locale prefix. Only a published one:
+        // an unpublished prefix is left in the segments and looked up as a page slug, which
+        // is a 404 unless a page happens to be called that.
         Leap::detectLocale($segments);
 
         // Remember what the visitor is actually reading, so the redirect above happens
         // once and a language picked by hand afterwards is the one that sticks
         session(['leap_locale' => app()->getLocale()]);
+
+        // The results page, when the site has one. Before the page tree, so it answers
+        // even where a page happens to have the same slug.
+        if (count($segments) === 1 && $segments[0] !== '' && $segments[0] === static::searchSlug()) {
+            return $this->search();
+        }
 
         // A bare locale prefix ("/en") leaves no segments; the homepage matches an empty one
         if (empty($segments)) {
@@ -461,6 +505,108 @@ class PageController extends Controller
     }
 
     /**
+     * How many results the search page shows at a time.
+     */
+    protected const SEARCH_PER_PAGE = 20;
+
+    /**
+     * The slug of the results page in a locale, or null when the site has none. Off
+     * unless config('leap.search.page') says otherwise: true is "search", a string is
+     * the slug in every language, and an array gives one per locale, where a locale left
+     * out has no results page.
+     */
+    public static function searchSlug(?string $locale = null): ?string
+    {
+        $config = config('leap.search.page', false);
+        $slug = match (true) {
+            $config === true => 'search',
+            is_array($config) => $config[$locale ?? app()->getLocale()] ?? null,
+            default => $config,
+        };
+
+        return is_string($slug) && trim($slug, '/') !== '' ? trim($slug, '/') : null;
+    }
+
+    /**
+     * The address of the results page, for a term when there is one, or null when the
+     * site has none.
+     */
+    public static function searchUrl(?string $locale = null, ?string $term = null): ?string
+    {
+        $slug = static::searchSlug($locale);
+
+        if (! $slug) {
+            return null;
+        }
+
+        $url = Leap::localePrefix($locale).'/'.$slug;
+        $term = trim((string) $term);
+
+        return $term === '' ? $url : $url.'?'.http_build_query(['term' => $term]);
+    }
+
+    /**
+     * The results page: every match, a page of them at a time, in a plain list a
+     * crawler may follow but not index.
+     *
+     * The term is in ?term= rather than ?q=. Matomo reads q, query, s, search and a few
+     * more as a site search on every page view, so the second page of the same results
+     * would count as a search again. With term it counts the first page once, because
+     * the view tells it to (siteSearch), and the pages after it as page views.
+     */
+    protected function search(): View
+    {
+        $term = request()->query('term');
+        $term = is_string($term) ? trim($term) : '';
+
+        $all = app(SiteSearch::class)->results($term);
+        $current = max(1, (int) request()->query('page', '1'));
+
+        $results = new LengthAwarePaginator(
+            $all->forPage($current, static::SEARCH_PER_PAGE)->values(),
+            $all->count(),
+            static::SEARCH_PER_PAGE,
+            $current,
+            ['path' => static::searchUrl(), 'query' => $term === '' ? [] : ['term' => $term]],
+        );
+
+        // A page past the last one is not there, rather than an empty list
+        abort_if($current > $results->lastPage(), 404);
+
+        return view('search', [
+            'searchTerm' => $term,
+            'results' => $results,
+            'localeUrls' => static::searchLocaleUrls($term),
+            'siteSearch' => $current === 1 && strlen(SiteSearch::term($term)) >= 2
+                ? ['term' => $term, 'count' => $all->count()]
+                : null,
+        ]);
+    }
+
+    /**
+     * The language switcher on the results page: the same search in every published
+     * locale that has a results page.
+     *
+     * @return array<string, array{name: string, url: string, active: bool}>
+     */
+    protected static function searchLocaleUrls(string $term): array
+    {
+        $urls = [];
+
+        foreach (Leap::localesPublished() ?: [] as $locale => $name) {
+            if ($url = static::searchUrl($locale, $term)) {
+                $urls[$locale] = [
+                    'name' => $name,
+                    'url' => $url,
+                    'active' => $locale === app()->getLocale(),
+                ];
+            }
+        }
+
+        return $urls;
+    }
+
+    /**
      * A first-time visitor on the bare root, sent to the language their browser asks
      * for. Every condition has to hold, or the visitor stays where they are:
      *
@@ -476,7 +622,11 @@ class PageController extends Controller
      */
     protected static function preferredLocaleRedirect(): ?RedirectResponse
     {
-        $locales = config('leap.locales');
+        // Published rather than configured, here and in the sitemap and the switcher below.
+        // A language an editor is still writing has no address yet, so sending a visitor to
+        // it because their browser asked for it would land them on a 404 in their own
+        // language and leave them there.
+        $locales = Leap::localesPublished();
         $request = request();
 
         if (! $locales || session()->has('leap_locale') || ! $request->hasHeader('Accept-Language')) {
@@ -492,6 +642,26 @@ class PageController extends Controller
         }
 
         return redirect(Leap::localePrefix($preferred) ?: '/', 302)->header('Vary', 'Accept-Language');
+    }
+
+    /**
+     * A content item's detail page for the editor's preview button.
+     *
+     * The item view wants the type and the overview page it hangs under; the type comes
+     * back out of the class the same way itemUrl() recovers it. A null parent is fine:
+     * the overview page may itself be inactive, and the view falls back to unlinked tags
+     * and an empty breadcrumb trail rather than refusing to render.
+     */
+    public static function previewItem(Model $item): View
+    {
+        $type = array_search($item::class, static::indexModels(), true);
+        abort_if($type === false, 404);
+
+        return view('item', [
+            'page' => $item,
+            'type' => $type,
+            'parent' => static::overviewPage($type),
+        ]);
     }
 
     /**
@@ -547,7 +717,7 @@ class PageController extends Controller
     {
         $pages = Page::active()->get(['id', 'slug', 'parent', 'updated_at']);
         $map = $pages->keyBy('id');
-        $locales = config('leap.locales');
+        $locales = Leap::localesPublished();
 
         $urls = collect();
 
@@ -584,44 +754,57 @@ class PageController extends Controller
     }
 
     /**
+     * A path as it may appear in XML: every segment percent-encoded.
+     *
+     * url() does not do this, and a slug is whatever an editor typed. A space makes the
+     * <loc> invalid outright, and an accent makes it wrong in a way that reads fine and
+     * is not: "cliëntroute" has to be sent as cli%C3%ABntroute.
+     */
+    protected static function encodePath(string $path): string
+    {
+        return implode('/', array_map('rawurlencode', explode('/', $path)));
+    }
+
+    /**
      * One sitemap entry per locale a path resolves in, with hreflang alternates.
      * Monolingual sites get a single alternate-less entry.
      *
+     * @param  callable(string): ?string  $path  The path in a locale, or null where it has none
+     * @param  array<string, string>|null  $locales
      * @return Collection<int, array{loc: string, lastmod: ?string, alternates: array<string, string>}>
      */
-    protected static function entriesFor(callable $path, $lastmod, ?array $locales): Collection
+    protected static function entriesFor(callable $path, ?CarbonInterface $lastmod, ?array $locales): Collection
     {
         if (! $locales) {
             $p = $path(app()->getLocale());
 
-            return $p === null ? collect() : collect([[
-                'loc' => url($p),
-                'lastmod' => $lastmod?->toAtomString(),
-                'alternates' => [],
-            ]]);
+            return $p === null ? collect() : collect([
+                Sitemap::entry(url(static::encodePath($p)), $lastmod?->toAtomString()),
+            ]);
         }
 
         $hrefs = collect(array_keys($locales))
             ->mapWithKeys(fn (string $locale): array => [$locale => $path($locale)])
             ->filter(fn (?string $p): bool => $p !== null)
-            ->map(fn (string $p, string $locale): string => url(Leap::localePrefix($locale).$p));
+            ->map(fn (string $p, string $locale): string => url(Leap::localePrefix($locale).static::encodePath($p)));
 
-        return $hrefs->map(fn (string $loc): array => [
-            'loc' => $loc,
-            'lastmod' => $lastmod?->toAtomString(),
-            'alternates' => $hrefs->all(),
-        ])->values();
+        return $hrefs->map(fn (string $loc) => Sitemap::entry($loc, $lastmod?->toAtomString(), $hrefs->all()))->values();
     }
 
     /**
-     * URLs for the given page or content item in each configured locale, for a
+     * URLs for the given page or content item in each published locale, for a
      * language switcher. Empty unless multilingual.
      *
+     * These are the hreflang alternates as well, which is why an unpublished language
+     * has to be absent rather than merely unlinked: an alternate is a promise that the
+     * URL answers in that language.
+     *
+     * @param  Page|(Model&Content)|null  $page
      * @return array<string, array{name: string, url: string, active: bool}>
      */
     public static function localeUrls(Page|Model|null $page): array
     {
-        $locales = config('leap.locales');
+        $locales = Leap::localesPublished();
         if (! $locales || ! $page) {
             return [];
         }
@@ -645,6 +828,8 @@ class PageController extends Controller
     /**
      * A content item's full URL in the active locale, or null when its type has no
      * overview page (so no detail route). Used by search and any linking code.
+     *
+     * @param  Model&Content  $item
      */
     public static function itemUrl(Model $item): ?string
     {
@@ -659,6 +844,8 @@ class PageController extends Controller
     /**
      * A content item's path in a specific locale: its overview page's path in that
      * locale, plus the item's own slug translation.
+     *
+     * @param  Model&Content  $item
      */
     protected static function itemLocalePath(Model $item, string $locale): string
     {

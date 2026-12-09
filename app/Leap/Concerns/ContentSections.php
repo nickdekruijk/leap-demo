@@ -3,6 +3,7 @@
 namespace App\Leap\Concerns;
 
 use NickDeKruijk\Leap\Classes\Attribute;
+use NickDeKruijk\Leap\Classes\Consent;
 use NickDeKruijk\Leap\Classes\Section;
 
 /**
@@ -20,7 +21,7 @@ trait ContentSections
      */
     protected function contentSections(): array
     {
-        return [
+        $sections = [
             Section::make('slide')->label(['nl' => 'Slide (carousel)', 'en' => 'Slide (carousel)'])->attributes(
                 Attribute::make('active')->switch()->label(['nl' => 'Actief', 'en' => 'Active'])->default(true),
                 Attribute::make('white_text')->switch()->label(['nl' => 'Witte tekst', 'en' => 'White text'])->default(true)
@@ -77,10 +78,11 @@ trait ContentSections
                 Attribute::make('active')->switch()->label(['nl' => 'Actief', 'en' => 'Active'])->default(true),
                 Attribute::make('head')->label(['nl' => 'Kop (voor schermlezers)', 'en' => 'Heading (for screen readers)'])->sectionTitle()->translatable(),
                 Attribute::make('video_id')->required()
-                    ->label(['nl' => 'Video-ID (YouTube of Vimeo)', 'en' => 'Video ID (YouTube or Vimeo)'])
+                    ->label(['nl' => 'Video (YouTube of Vimeo)', 'en' => 'Video (YouTube or Vimeo)'])
+                    ->placeholder('https://www.youtube.com/watch?v=dQw4w9WgXcQ')
                     ->hint([
-                        'nl' => 'YouTube: het deel na "?v=" in de URL, bijv. dQw4w9WgXcQ. Vimeo: het nummer in de URL, bijv. 1084537.',
-                        'en' => 'YouTube: the part after "?v=" in the URL, e.g. dQw4w9WgXcQ. Vimeo: the number in the URL, e.g. 1084537.',
+                        'nl' => 'De link naar het filmpje, of alleen de ID (bij YouTube het deel na "?v=", bij Vimeo het nummer).',
+                        'en' => 'The link to the video, or just its ID (for YouTube the part after "?v=", for Vimeo the number).',
                     ]),
                 Attribute::make('image')->media(multiple: false)
                     ->label(['nl' => 'Poster-afbeelding (optioneel)', 'en' => 'Poster image (optional)'])
@@ -89,13 +91,24 @@ trait ContentSections
                         'en' => 'Empty = the poster is fetched from YouTube/Vimeo and stored locally. Shown until play is clicked; the video itself only loads after that.',
                     ]),
             ),
-            // Renders the cookie registry from config('leap.consent') on the privacy
-            // page, so it cannot drift away from the cookies the site actually sets.
-            Section::make('cookies')->label(['nl' => 'Cookie-overzicht', 'en' => 'Cookie overview'])->attributes(
+        ];
+
+        // Renders the cookie registry from config('leap.consent') on the privacy
+        // page, so it cannot drift away from the cookies the site actually sets.
+        //
+        // Only offered while Leap's own consent is on. The registry describes that
+        // system, and on a site that arranges consent somewhere else (a banner from a
+        // tag manager) the table would describe something the visitor never sees. A
+        // page that already has the section keeps rendering it: the frontend picks its
+        // view from the stored section, not from this list.
+        if (Consent::enabled()) {
+            $sections[] = Section::make('cookies')->label(['nl' => 'Cookie-overzicht', 'en' => 'Cookie overview'])->attributes(
                 Attribute::make('active')->switch()->label(['nl' => 'Actief', 'en' => 'Active'])->default(true),
                 Attribute::make('head')->label(['nl' => 'Kop', 'en' => 'Heading'])->sectionTitle()->translatable(),
                 Attribute::make('body')->richtext()->label(['nl' => 'Inleidende tekst', 'en' => 'Introduction'])->translatable(),
-            ),
-        ];
+            );
+        }
+
+        return $sections;
     }
 }

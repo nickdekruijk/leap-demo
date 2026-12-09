@@ -375,6 +375,24 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | search
+    |--------------------------------------------------------------------------
+    |
+    | The frontend template's site search. The popup is always there; page adds
+    | a results page with every match, 20 at a time, which the popup links to
+    | ("Show all 23 results") and Enter submits to.
+    |
+    | true serves it at /search, a string is the slug in every language, and an
+    | array gives one per locale (a locale left out has no results page). It
+    | answers before the page tree, so a page with the same slug is hidden by it.
+    |
+    */
+    'search' => [
+        'page' => ['nl' => 'zoeken', 'en' => 'search'],
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
     | ai
     |--------------------------------------------------------------------------
     |
@@ -580,14 +598,32 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | images
+    |--------------------------------------------------------------------------
+    |
+    | Resized copies of the images on the filemanager disk, served from /img.
+    | Every image of the template goes through <x-leap::responsive-image>, which
+    | needs this on. Only the switch is set here: the widths and the rest come
+    | from leap's own config, which is merged under this one.
+    |
+    */
+    'images' => [
+        'enabled' => true,
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
     | tinymce
     |--------------------------------------------------------------------------
     |
     | Settings for the TinyMCE rich-text editor used by Attribute::richtext().
     |
-    | cdn:     The TinyMCE build to load. Defaults to the latest 7.x version.
-    | options: Passed as JSON to tinymce.init(). See the TinyMCE 7 docs:
-    |          https://www.tiny.cloud/docs/tinymce/7/
+    | cdn:     The TinyMCE build to load. null follows leap, which loads the
+    |          latest 8.x from jsDelivr and moves to a next major once it is
+    |          tested. A URL of your own wins: a self-hosted copy, or an exact
+    |          version to stay on.
+    | options: Passed as JSON to tinymce.init(). See the TinyMCE 8 docs:
+    |          https://www.tiny.cloud/docs/tinymce/latest/
     |
     | lazy / lazy_sections: "Lazy" fields show their rendered HTML as a
     | click-to-edit preview and only start TinyMCE when clicked (and drop back
@@ -599,7 +635,7 @@ return [
     |
     */
     'tinymce' => [
-        'cdn' => 'https://cdn.jsdelivr.net/npm/tinymce@7/tinymce.min.js',
+        'cdn' => null,
         'lazy' => false,
         'lazy_sections' => true,
         'options' => [

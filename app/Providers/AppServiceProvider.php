@@ -4,6 +4,7 @@ namespace App\Providers;
 
 use App\Listeners\RecordDemoChange;
 use Illuminate\Console\Scheduling\Schedule;
+use Illuminate\Mail\Markdown;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\ServiceProvider;
 
@@ -24,6 +25,10 @@ class AppServiceProvider extends ServiceProvider
      */
     public function boot(): void
     {
+        // Escape Markdown in what {{ }} writes into a Markdown mail, so a name typed into a
+        // form cannot become a link in a mail sent as this site.
+        Markdown::withSecuredEncoding();
+
         Event::listen(['eloquent.saved: *', 'eloquent.deleted: *'], RecordDemoChange::class);
     }
 }
